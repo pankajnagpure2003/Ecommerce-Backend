@@ -3,6 +3,8 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const { sendVerificationEmail } = require('../config/email');
 
+const STATIC_VERIFICATION_OTP = process.env.STATIC_VERIFICATION_OTP || '123456';
+
 const signToken = (userId) => {
   return jwt.sign({ id: userId }, process.env.JWT_SECRET, {
     expiresIn: process.env.JWT_EXPIRES_IN || '7d',
@@ -15,6 +17,14 @@ const buildVerificationUrl = (req, rawToken) => {
     return `${frontendUrl.replace(/\/$/, '')}/verify-email?token=${rawToken}`;
   }
   return `${req.protocol}://${req.get('host')}/api/auth/verify-email/${rawToken}`;
+};
+
+const sendVerificationEmailSafely = async (payload) => {
+  try {
+    await sendVerificationEmail(payload);
+  } catch (err) {
+    console.warn(`Verification email skipped/failed (${err.message}). Use OTP ${STATIC_VERIFICATION_OTP}.`);
+  }
 };
 
 const register = async (req, res, next) => {
@@ -41,7 +51,7 @@ const register = async (req, res, next) => {
     await user.save();
 
     const verificationUrl = buildVerificationUrl(req, rawToken);
-    await sendVerificationEmail({
+    await sendVerificationEmailSafely({
       to: user.email,
       name: user.name,
       verificationUrl,
@@ -67,28 +77,60 @@ const register = async (req, res, next) => {
 const verifyEmail = async (req, res, next) => {
   try {
     const rawToken = req.params.token || req.body.token;
-    if (!rawToken) {
-      return res.status(400).json({
-        success: false,
-        message: 'Verification token is required',
-      });
-    }
+    const { email, otp } = req.body || {};
 
-    const hashedToken = crypto
-      .createHash('sha256')
-      .update(rawToken)
-      .digest('hex');
+    let user = null;
 
-    const user = await User.findOne({
-      emailVerificationToken: hashedToken,
-      emailVerificationExpires: { $gt: new Date() },
-    }).select('+emailVerificationToken +emailVerificationExpires');
+    if (otp !== undefined || (email && rawToken === STATIC_VERIFICATION_OTP)) {
+      const providedOtp = String(otp !== undefined ? otp : rawToken).trim();
+      if (!email) {
+        return res.status(400).json({
+          success: false,
+          message: 'Email is required for OTP verification',
+        });
+      }
 
-    if (!user) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid or expired verification token',
-      });
+      if (providedOtp !== STATIC_VERIFICATION_OTP) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid OTP',
+        });
+      }
+
+      user = await User.findOne({ email: email.toLowerCase().trim() }).select(
+        '+emailVerificationToken +emailVerificationExpires'
+      );
+
+      if (!user) {
+        return res.status(404).json({
+          success: false,
+          message: 'User not found',
+        });
+      }
+    } else {
+      if (!rawToken) {
+        return res.status(400).json({
+          success: false,
+          message: 'Verification token or OTP is required',
+        });
+      }
+
+      const hashedToken = crypto
+        .createHash('sha256')
+        .update(rawToken)
+        .digest('hex');
+
+      user = await User.findOne({
+        emailVerificationToken: hashedToken,
+        emailVerificationExpires: { $gt: new Date() },
+      }).select('+emailVerificationToken +emailVerificationExpires');
+
+      if (!user) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid or expired verification token',
+        });
+      }
     }
 
     user.isVerified = true;
@@ -146,7 +188,7 @@ const resendVerification = async (req, res, next) => {
     await user.save();
 
     const verificationUrl = buildVerificationUrl(req, rawToken);
-    await sendVerificationEmail({
+    await sendVerificationEmailSafely({
       to: user.email,
       name: user.name,
       verificationUrl,
@@ -214,9 +256,114 @@ const login = async (req, res, next) => {
   }
 };
 
+const forgotPassword = async (req, res, next) => {
+  try {
+    const { email } = req.body;
+    if (!email) {
+      return res.status(400).json({
+        success: false,
+        message: 'Email is required',
+      });
+    }
+
+    const user = await User.findOne({ email: email.toLowerCase().trim() });
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'User not found',
+      });
+    }
+
+    const rawResetToken = crypto.randomBytes(32).toString('hex');
+    user.passwordResetToken = crypto
+      .createHash('sha256')
+      .update(rawResetToken)
+      .digest('hex');
+    user.passwordResetExpires = new Date(Date.now() + 15 * 60 * 1000);
+    await user.save();
+
+    res.json({
+      success: true,
+      message: `Password reset initiated. Use OTP ${STATIC_VERIFICATION_OTP} to reset your password.`,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const resetPassword = async (req, res, next) => {
+  try {
+    const { email, otp, token, newPassword } = req.body;
+
+    if (!newPassword || String(newPassword).length < 6) {
+      return res.status(400).json({
+        success: false,
+        message: 'New password must be at least 6 characters',
+      });
+    }
+
+    let user = null;
+    if (otp !== undefined) {
+      if (!email) {
+        return res.status(400).json({
+          success: false,
+          message: 'Email is required for OTP password reset',
+        });
+      }
+
+      if (String(otp).trim() !== STATIC_VERIFICATION_OTP) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid OTP',
+        });
+      }
+
+      user = await User.findOne({ email: email.toLowerCase().trim() }).select(
+        '+password +passwordResetToken +passwordResetExpires'
+      );
+    } else if (token) {
+      const hashedToken = crypto
+        .createHash('sha256')
+        .update(token)
+        .digest('hex');
+
+      user = await User.findOne({
+        passwordResetToken: hashedToken,
+        passwordResetExpires: { $gt: new Date() },
+      }).select('+password +passwordResetToken +passwordResetExpires');
+    } else {
+      return res.status(400).json({
+        success: false,
+        message: 'OTP or reset token is required',
+      });
+    }
+
+    if (!user) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid or expired password reset request',
+      });
+    }
+
+    user.password = newPassword;
+    user.passwordResetToken = undefined;
+    user.passwordResetExpires = undefined;
+    await user.save();
+
+    res.json({
+      success: true,
+      message: 'Password reset successful. Please log in with your new password.',
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
 module.exports = {
   register,
   verifyEmail,
   resendVerification,
   login,
+  forgotPassword,
+  resetPassword,
 };
