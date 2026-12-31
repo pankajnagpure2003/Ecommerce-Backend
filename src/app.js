@@ -13,6 +13,7 @@ const reviewRoutes = require('./routes/reviewRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 const { securityHeaders, createRateLimiter } = require('./middleware/security');
 const { openApiSpec, swaggerHtml } = require('./docs/openapi');
+const { adminPanelHtml } = require('./docs/adminPanel');
 const { notFound, errorHandler } = require('./middleware/errorHandler');
 
 const app = express();
@@ -42,6 +43,10 @@ app.get('/api-docs.json', (_req, res) => {
 
 app.get('/api-docs', (_req, res) => {
   res.type('html').send(swaggerHtml);
+});
+
+app.get('/admin', (_req, res) => {
+  res.type('html').send(adminPanelHtml);
 });
 
 const authLimiter = createRateLimiter({

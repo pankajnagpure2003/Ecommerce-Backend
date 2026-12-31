@@ -3,6 +3,11 @@ const mongoose = require('mongoose');
 const connectDB = require('../config/db');
 const Category = require('../models/Category');
 const Product = require('../models/Product');
+const User = require('../models/User');
+
+const DEFAULT_ADMIN_EMAIL =
+  process.env.ADMIN_EMAIL || 'admin@demo-ecommerce.local';
+const DEFAULT_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'Admin@123';
 
 const CATEGORIES = [
   {
@@ -426,7 +431,24 @@ const seedData = async () => {
       );
     }
 
-    console.log('Seeded 5 categories and 25 sample products successfully!');
+    let adminUser = await User.findOne({ email: DEFAULT_ADMIN_EMAIL });
+    if (!adminUser) {
+      adminUser = new User({
+        name: 'Admin',
+        email: DEFAULT_ADMIN_EMAIL,
+        password: DEFAULT_ADMIN_PASSWORD,
+        role: 'admin',
+        isVerified: true,
+      });
+      await adminUser.save();
+    } else {
+      adminUser.role = 'admin';
+      adminUser.isVerified = true;
+      await adminUser.save();
+    }
+
+    console.log('Seeded 5 categories, 25 sample products, and default admin successfully!');
+    console.log(`Default Admin -> Email: ${DEFAULT_ADMIN_EMAIL} | Password: ${DEFAULT_ADMIN_PASSWORD}`);
   } catch (err) {
     console.error('Seed failed:', err);
     process.exitCode = 1;

@@ -84,6 +84,11 @@ test('New models, security headers, OpenAPI docs, and protected guards work', as
     const swaggerUiRes = await fetch(`${baseUrl}/api-docs`);
     assert.equal(swaggerUiRes.status, 200);
 
+    const adminUiRes = await fetch(`${baseUrl}/admin`);
+    assert.equal(adminUiRes.status, 200);
+    const adminHtml = await adminUiRes.text();
+    assert.ok(adminHtml.includes('Admin Login'));
+
     const forgotRes = await fetch(`${baseUrl}/api/auth/forgot-password`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
